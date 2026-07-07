@@ -1,0 +1,366 @@
+---
+title: "Accidentes Registrados en Costa Rica en 2014-2017"
+author: "Gael Chaves Leiva"
+format:
+  dashboard:
+    nav-buttons:
+      - icon: github
+        href: https://github.com/gf0604-procesamientodatosgeograficos/2026-i/blob/main/tableros/app-riqueza-felidos.qmd
+server: shiny
+lang: es
+---
+
+```{r}
+#| label: carga-paquetes
+#| context: setup
+
+library(tidyverse)      
+library(sf)            
+library(plotly)         
+library(DT)             
+library(leaflet)        
+library(leaflet.extras) 
+library(shiny)
+library(bsicons)
+library(bslib)
+library(scales)
+```
+
+```{r}
+#| context: data
+
+# Cargar datos
+
+accidentes <- read_csv("accidentes.csv", show_col_types = FALSE)
+
+cantones <- st_read(
+  "cantones-simplificados.gpkg",
+  quiet = TRUE
+)
+
+# Preparación de datos
+
+accidentes <- accidentes |>
+  mutate(
+    Canton = str_trim(Canton),
+    Provincia = str_trim(Provincia),
+    Tipo = str_trim(Tipo),
+    clase = str_trim(clase),
+    anio = as.numeric(anio)
+  )
+
+cantones <- cantones |>
+  mutate(
+    CANTÓN = str_trim(CANTÓN),
+    PROVINCIA = str_trim(PROVINCIA)
+  )
+
+# Análisis general inicial
+
+accidentes_canton <-
+  accidentes |>
+  count(Canton, name = "total_accidentes")
+
+cantones_accidentes <-
+  left_join(
+    cantones,
+    accidentes_canton,
+    by = c("CANTÓN" = "Canton")
+  ) |>
+  replace_na(list(total_accidentes = 0))
+
+total_accidentes <- nrow(accidentes)
+total_cantones <- n_distinct(accidentes$Canton)
+
+top_canton <-
+  accidentes |>
+  count(Canton) |>
+  arrange(desc(n))
+
+max_accidentes <- max(top_canton$n)
+
+canton_top <-
+  top_canton |>
+  filter(n == max_accidentes) |>
+  pull(Canton) |>
+  paste(collapse = ", ")
+
+# Rango de años disponible para el slider
+
+anio_min <- min(accidentes$anio, na.rm = TRUE)
+anio_max <- max(accidentes$anio, na.rm = TRUE)
+```
+
+# {.sidebar}
+
+```{r}
+#| label: filtro-accidentes
+
+checkboxGroupInput(
+  inputId  = "accidentes",
+  label    = "Accidentes",
+  choices  = sort(unique(accidentes$Tipo)),
+  selected = sort(unique(accidentes$Tipo))
+)
+```
+
+```{r}
+#| label: filtro-area
+
+selectInput(
+  inputId = "canton",
+  label = "Cantones",
+  choices = c("Todas", sort(unique(accidentes_canton$Canton))),
+  selected = "Todas"
+)
+```
+
+```{r}
+#| label: filtro-anios
+
+sliderInput(
+  inputId = "anios",
+  label   = "Rango de años",
+  min     = anio_min,
+  max     = anio_max,
+  value   = c(anio_min, anio_max),
+  step    = 1,
+  sep     = ""
+)
+```
+
+# Mapa 
+
+## Row {height=20%}
+
+```{r}
+#| label: valuebox-registros
+#| content: valuebox
+
+value_box(
+  title = "Accidentes seleccionados",
+  value = textOutput("vb_registros"),
+  showcase = bs_icon("car-front"),
+  theme = "danger"
+)
+```
+
+```{r}
+#| label: valuebox-cantones
+#| content: valuebox
+
+value_box(
+  title = "Cantones seleccionados",
+  value = textOutput("vb_cantones"),
+  showcase = bs_icon("geo-alt"),
+  theme = "primary"
+)
+```
+
+```{r}
+#| label: valuebox-maximo
+#| content: valuebox
+
+value_box(
+  title = "Canpón más Accidentes",
+  value = textOutput("vb_maximo"),
+  showcase = bs_icon("trophy"),
+  theme = "success"
+)
+```
+
+## Row {height=80%}
+
+```{r}
+#| label: salida-mapa
+
+leafletOutput(outputId = "mapa")
+```
+
+# Gráfico 
+
+```{r}
+#| label: salida-grafico
+
+plotlyOutput(outputId = "grafico")
+```
+
+# Tabla
+
+```{r}
+#| label: salida-tabla
+
+dataTableOutput(outputId = "tabla")
+```
+
+```{r}
+#| label: servidor 
+#| context: server
+
+accidentes_filtrados <- reactive({
+  resultado <- accidentes 
+  
+  # Filtro por tipo de accidente
+  resultado <- resultado |> 
+    filter(Tipo %in% input$accidentes)
+  
+  # Filtro por cantón
+  if (input$canton != "Todas") {
+    resultado <- resultado |> 
+      filter(Canton == input$canton)
+  }
+   
+  # Filtro por rango de años
+  resultado <- resultado |>
+    filter(is.na(anio) | (anio >= input$anios[1] & anio <= input$anios[2]))
+  
+  resultado
+})
+
+# Operación de análisis reactiva:
+# agrupa los accidentes filtrados por cantón y los une a la capa espacial.
+
+cantones_filtrados <- reactive({
+  accidentes_canton_filtrados <- accidentes_filtrados() |>
+    count(Canton, name = "total_accidentes")
+
+  cantones |>
+    left_join(
+      accidentes_canton_filtrados,
+      by = c("CANTÓN" = "Canton")
+    ) |>
+    replace_na(list(total_accidentes = 0))
+})
+
+# Cajas de valor reactivas
+
+output$vb_registros <- renderText({
+  comma(
+    nrow(accidentes_filtrados()),
+    big.mark = " "
+  )
+})
+
+output$vb_cantones <- renderText({
+  accidentes_filtrados() |>
+    summarise(total = n_distinct(Canton)) |>
+    pull(total)
+})
+
+output$vb_maximo <- renderText({
+  datos <- accidentes_filtrados() |>
+    count(Canton) |>
+    arrange(desc(n))
+
+  if (nrow(datos) == 0) {
+    "Sin datos"
+  } else {
+    paste0(datos$Canton[1], " (", datos$n[1], ")")
+  }
+})
+
+# Mapa interactivo 
+
+output$mapa <- renderLeaflet({
+
+  datos <- cantones_filtrados()
+
+  pal <- colorNumeric(
+    palette = "Reds",
+    domain = datos$total_accidentes
+  )
+
+  leaflet(datos) |>
+    addProviderTiles(
+      providers$OpenStreetMap,
+      group = "OpenStreetMap"
+    ) |>
+    addProviderTiles(
+      providers$CartoDB.Positron,
+      group = "CartoDB"
+    ) |>
+    addProviderTiles(
+      providers$Esri.WorldImagery,
+      group = "Esri World Imagery"
+    ) |>
+    addPolygons(
+      fillColor = ~pal(total_accidentes),
+      fillOpacity = .8,
+      color = "white",
+      weight = 1,
+      popup = ~paste0(
+        "Provincia", PROVINCIA,
+        "Canton", CANTÓN,
+        "Accidentes", total_accidentes
+      ),
+      highlightOptions = highlightOptions(
+        weight = 3,
+        color = "black",
+        bringToFront = TRUE
+      ),
+      group = "Accidentes"
+    ) |>
+    addLegend(
+      pal = pal,
+      values = ~total_accidentes,
+      title = "Accidentes",
+      position = "bottomright"
+    ) |>
+    addLayersControl(
+      baseGroups = c(
+        "OpenStreetMap",
+        "CartoDB",
+        "Esri World Imagery"
+      ),
+      overlayGroups = "Accidentes",
+      options = layersControlOptions(collapsed = FALSE)
+    )
+})
+
+# Gráfico de barras reactivo
+
+output$grafico <- renderPlotly({
+
+  top10 <- accidentes_filtrados() |>
+    count(Canton) |>
+    slice_max(n, n = 10)
+
+  grafico1 <- ggplot(
+    top10,
+    aes(
+      x = reorder(Canton, n),
+      y = n
+    )
+  ) +
+    geom_col(fill = "#D73027") +
+    coord_flip() +
+    labs(
+      title = "Diez cantones con más accidentes según la selección",
+      x = "Cantón",
+      y = "Accidentes"
+    )
+
+  ggplotly(grafico1)
+})
+
+# Tabla de atributos reactiva
+
+output$tabla <- renderDataTable({
+  accidentes_filtrados() |>
+    dplyr::select(
+      anio, Provincia, Canton, clase, Tipo
+    ) |>
+    datatable(
+      colnames = c(
+        "Año", "Provincia", "Cantón", "Clase", "Tipo" 
+      ),
+      rownames = FALSE,
+      options = list(
+        pageLength = 10,
+        language = list(
+          url = '//cdn.datatables.net/plug-ins/1.10.11/i18n/Spanish.json'
+        )
+      )
+    )
+})
+```
